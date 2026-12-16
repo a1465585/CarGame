@@ -1,8 +1,12 @@
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 import { buildCar, randomTrafficSpec, CARS_DB, PAINT_COLORS } from './car.js';
 import { createWorld, createSky, ROAD_COORDS, CITY_HALF, CELL, LANE_OFF } from './world.js';
 import { GameAudio } from './audio.js';
+import { stepVehicle, makeDriveState, SkidMarks } from './physics.js';
 import './style.css';
 
 const $ = (id) => document.getElementById(id);
@@ -21,7 +25,9 @@ const save = {
   carId: 'swiftline',
   colorIdx: 0,
   timeOfDay: 15.66,
-  settings: { traffic: 12, quality: 'high', timeSpeed: 0.25, shake: true, sound: true, autoMission: true },
+  settings: { traffic: 12, quality: 'high', timeSpeed: 0.25, shake: true, sound: true, autoMission: true, abs: true, tc: true, sc: true, weather: 'clear' },
+  upgrades: { engine: 0, tires: 0, brakes: 0, weight: 0, aero: 0 },
+  tuning: { steer: 1, brakeBias: 60, diff: 50, aero: 1 },
 };
 try {
   const raw = localStorage.getItem(SAVE_KEY);
@@ -29,6 +35,8 @@ try {
     const parsed = JSON.parse(raw);
     Object.assign(save, parsed);
     save.settings = { ...save.settings, ...(parsed.settings || {}) };
+    save.upgrades = { engine: 0, tires: 0, brakes: 0, weight: 0, aero: 0, ...(parsed.upgrades || {}) };
+    save.tuning = { steer: 1, brakeBias: 60, diff: 50, aero: 1, ...(parsed.tuning || {}) };
   }
 } catch (e) { /* fresh start */ }
 if (!CARS_DB.some((c) => c.id === save.carId)) save.carId = 'swiftline';
@@ -54,12 +62,33 @@ scene.fog = new THREE.Fog(0xbfe0f5, 140, 1150);
 const camera = new THREE.PerspectiveCamera(58, innerWidth / innerHeight, 0.1, 6000);
 camera.position.set(-160, 12, 170);
 
+const composer = new EffectComposer(renderer);
+composer.addPass(new RenderPass(scene, camera));
+const bloomPass = new UnrealBloomPass(new THREE.Vector2(innerWidth, innerHeight), 0.38, 0.55, 0.85);
+composer.addPass(bloomPass);
+composer.addPass(new OutputPass());
+let useBloom = save.settings.quality === 'high';
+
+// Dynamic environment reflections baked from the sky itself (sunset tints the paintwork, etc.)
 const pmrem = new THREE.PMREMGenerator(renderer);
-scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-if ('environmentIntensity' in scene) scene.environmentIntensity = 0.45;
+let _envScene = null;
+let lastEnvHour = -99, lastEnvWeather = '', lastEnvRealMs = 0;
+function refreshEnvironment() {
+  if (!_envScene) {
+    _envScene = new THREE.Scene();
+    _envScene.add(new THREE.Mesh(new THREE.SphereGeometry(50, 32, 16), sky.material));
+  }
+  const tex = pmrem.fromScene(_envScene, 0.04).texture;
+  if (scene.environment) scene.environment.dispose();
+  scene.environment = tex;
+  lastEnvHour = save.timeOfDay;
+  lastEnvWeather = save.settings.weather;
+  lastEnvRealMs = performance.now();
+}
 
 const sky = createSky();
 scene.add(sky.mesh);
+refreshEnvironment();
 
 const hemi = new THREE.HemisphereLight(0xbcd9ff, 0x5d6b4a, 0.7);
 scene.add(hemi);
@@ -75,6 +104,7 @@ sun.shadow.normalBias = 0.6;
 scene.add(sun, sun.target);
 
 const world = createWorld(scene);
+const skidMarks = new SkidMarks(scene);
 const audio = new GameAudio();
 audio.muted = !save.settings.sound;
 
@@ -91,6 +121,51 @@ function makeGlowTexture() {
   return t;
 }
 const glowTex = makeGlowTexture();
+
+function makeRainTexture() {
+  const c = document.createElement('canvas'); c.width = 16; c.height = 64;
+  const x = c.getContext('2d');
+  const g = x.createLinearGradient(0, 0, 0, 64);
+  g.addColorStop(0, 'rgba(255,255,255,0)');
+  g.addColorStop(0.5, 'rgba(255,255,255,0.85)');
+  g.addColorStop(1, 'rgba(255,255,255,0.25)');
+  x.fillStyle = g; x.fillRect(6, 0, 4, 64);
+  return new THREE.CanvasTexture(c);
+}
+const RAIN_N = 900;
+const rainPos = new Float32Array(RAIN_N * 3);
+for (let i = 0; i < RAIN_N; i++) {
+  rainPos[i * 3] = -184 + rand(-45, 45);
+  rainPos[i * 3 + 1] = rand(0, 45);
+  rainPos[i * 3 + 2] = 72 + rand(-45, 45);
+}
+const rainGeo = new THREE.BufferGeometry();
+rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+const rainPoints = new THREE.Points(rainGeo, new THREE.PointsMaterial({
+  size: 0.55, map: makeRainTexture(), transparent: true, opacity: 0.5, color: 0xa9c4de,
+  depthWrite: false, sizeAttenuation: true,
+}));
+rainPoints.visible = false;
+rainPoints.frustumCulled = false;
+scene.add(rainPoints);
+function updateRain(dt) {
+  const raining = save.settings.weather === 'rain';
+  rainPoints.visible = raining;
+  if (!raining || dt <= 0) return;
+  const p = player.group.position;
+  const fall = (26 + Math.abs(player.vel.z) * 0.12) * dt;
+  for (let i = 0; i < RAIN_N; i++) {
+    const j = i * 3;
+    rainPos[j + 1] -= fall;
+    rainPos[j] += dt * 2.2;
+    if (rainPos[j + 1] < 0 || Math.abs(rainPos[j] - p.x) > 48 || Math.abs(rainPos[j + 2] - p.z) > 48) {
+      rainPos[j] = p.x + rand(-45, 45);
+      rainPos[j + 1] = 38 + rand(0, 8);
+      rainPos[j + 2] = p.z + rand(-45, 45);
+    }
+  }
+  rainGeo.attributes.position.needsUpdate = true;
+}
 
 // ------------------------------------------------------------------- particle system (points shader)
 class ParticlePool {
@@ -169,6 +244,7 @@ const smokePool = new ParticlePool(260, THREE.NormalBlending);
 const sparkPool = new ParticlePool(320, THREE.AdditiveBlending);
 const C_SMOKE = new THREE.Color(0x555a60), C_SMOKE_DARK = new THREE.Color(0x2c2e30);
 const C_FIRE = new THREE.Color(0xff7a26), C_SPARK = new THREE.Color(0xffc266), C_CASH = new THREE.Color(0x5dff8f);
+const C_TIRE_SMOKE = new THREE.Color(0x9aa0a3), C_SPRAY = new THREE.Color(0xa8bfd4);
 
 function burstSparks(at, n = 16, col = C_SPARK) {
   for (let i = 0; i < n; i++) {
@@ -187,6 +263,7 @@ const player = {
   model: null,
   spec: null,
   heading: SPAWN.heading,
+  drive: makeDriveState(),
   vel: new THREE.Vector3(),
   steer: 0,
   damage: 0,
@@ -211,8 +288,25 @@ function disposeCar(group) {
   });
 }
 
+function getEffectiveSpec(base) {
+  const s = { ...base, gearSpeeds: [...base.gearSpeeds] };
+  const up = save.upgrades;
+  s.powerKw *= 1 + 0.07 * up.engine;
+  s.torque *= 1 + 0.05 * up.engine;
+  s.mu *= 1 + 0.035 * up.tires;
+  s.tireW = 1 + 0.06 * up.tires;
+  s.brake *= 1 + 0.06 * up.brakes;
+  s.mass *= 1 - 0.025 * up.weight;
+  s.cgHeight *= 1 - 0.015 * up.weight;
+  s.aeroDown *= 1 + 0.18 * up.aero;
+  s.CdA *= 1 + 0.012 * up.aero;
+  s.topSpeed = base.topSpeed * (1 + 0.012 * up.engine - 0.004 * up.aero);
+  if (up.aero >= 3) s.spoiler = true;
+  return s;
+}
+
 function buildPlayerCar() {
-  const spec = CARS_DB.find((c) => c.id === save.carId) || CARS_DB[0];
+  const spec = getEffectiveSpec(CARS_DB.find((c) => c.id === save.carId) || CARS_DB[0]);
   const colorHex = PAINT_COLORS[save.colorIdx].hex;
   if (player.model) { player.tilt.remove(player.model); disposeCar(player.model); }
   const model = buildCar(spec, colorHex);
@@ -261,6 +355,7 @@ function buildPlayerCar() {
   player.glowSprite = glow;
 
   player.group.position.y = 0;
+  setHeadlights(player.lightsOn);
   updateMenuCarInfo();
   return model;
 }
@@ -272,7 +367,12 @@ function placePlayerAtSpawn() {
   player.group.rotation.y = player.heading;
   player.steer = 0;
   player.damage = 0;
+  player.drive = makeDriveState();
+  for (const k of ['FL', 'FR', 'RL', 'RR']) skidMarks.reset(k);
 }
+let nightFactor = 0;
+let weatherMuCurrent = save.settings.weather === 'rain' ? 0.72 : 1;
+let currentWet = save.settings.weather === 'rain' ? 1 : 0;
 player.group.position.set(SPAWN.x, 0, SPAWN.z);
 buildPlayerCar();
 player.group.rotation.y = player.heading;
@@ -628,6 +728,7 @@ function makeOffer(chain = 1) {
     totalTime: 0,
   };
   mission.totalTime = mission.timeLeft;
+  if (chain === 1) { mission.routeStart = elapsed; mission.routePar = mission.timeLeft; }
   if (mission.state === 'active') beginMissionBanner();
   else showOfferBanner();
   beacon.visible = true;
@@ -649,6 +750,7 @@ function showOfferBanner() {
 function acceptMission() {
   if (!mission || mission.state !== 'offer') return;
   mission.state = 'active';
+  if (mission.chain === 1) { mission.routeStart = elapsed; mission.routePar = mission.totalTime; }
   beginMissionBanner();
   audio.chime([660, 880]);
   toast('Delivery accepted. Follow the green beacon!', 'good');
@@ -667,10 +769,14 @@ function completeLeg() {
   burstSparks(new THREE.Vector3(m.target.x, 1.2, m.target.z), 42, C_CASH);
   burstSparks(new THREE.Vector3(m.target.x, 1.2, m.target.z), 18, C_SPARK);
   if (m.chain >= 3) {
-    const bonus = 300;
+    const routeTime = m.routeStart !== undefined ? elapsed - m.routeStart : (m.routePar || 0);
+    const ratioT = m.routePar ? routeTime / m.routePar : 9;
+    const medal = ratioT <= 0.85 ? '⭐⭐⭐' : ratioT <= 1.05 ? '⭐⭐' : ratioT <= 1.35 ? '⭐' : '';
+    const medalRate = ratioT <= 0.85 ? 0.35 : ratioT <= 1.05 ? 0.18 : ratioT <= 1.35 ? 0.08 : 0;
+    const bonus = 300 + Math.round(m.reward * medalRate);
     save.cash += bonus; persist(); updateCashHUD();
-    showCenterMsg(`ROUTE COMPLETE! +${fmtMoney(m.reward + bonus)}`, 'gold', 2800);
-    toast(`All 3 stops delivered. Route bonus +${fmtMoney(bonus)}!`, 'good');
+    showCenterMsg(`ROUTE COMPLETE ${medal} +${fmtMoney(m.reward + bonus)}`, 'gold', 3000);
+    toast(`All 3 stops delivered in ${fmtTime(routeTime)}${m.routePar ? ` (par ${fmtTime(m.routePar)})` : ''} ${medal}. Route bonus +${fmtMoney(bonus)}!`, 'good');
     clearMission();
   } else {
     showCenterMsg(`STOP ${m.chain} DELIVERED  +${fmtMoney(m.reward)}`, 'good', 2200);
@@ -681,6 +787,7 @@ function completeLeg() {
     m.chain += 1;
     m.timeLeft = dist / 12.5 * 1.55 + 30;
     m.totalTime = m.timeLeft;
+    m.routePar = (m.routePar || 0) + m.timeLeft;
     beacon.position.copy(point);
     beginMissionBanner();
   }
@@ -745,7 +852,7 @@ function skyStopLerp(h, key, out) {
   return lerp(a[key], b[key], t);
 }
 const cloudMat = world.cloudGroup.children[0]?.material || null;
-let nightFactor = 0;
+// nightFactor / weather state are declared up by the player setup (buildPlayerCar reads them via setHeadlights)
 function updateDayNight(dt, advance) {
   if (advance) {
     save.timeOfDay = (save.timeOfDay + dt * save.settings.timeSpeed / 60) % 24;
@@ -767,7 +874,17 @@ function updateDayNight(dt, advance) {
   const bot = skyStopLerp(h, 'bot', _cA).clone();
   const sunCol = skyStopLerp(h, 'sun', _cA).clone();
   const fogCol = skyStopLerp(h, 'fog', _cA).clone();
-  const sunI = skyStopLerp(h, 'sunI', null);
+  let sunI = skyStopLerp(h, 'sunI', null);
+  const weatherKind = save.settings.weather;
+  const overcastAmt = weatherKind === 'rain' ? 0.85 : weatherKind === 'overcast' ? 1 : 0;
+  sunI *= (1 - overcastAmt * 0.62);
+  if (overcastAmt > 0) {
+    const dayness = 1 - nightFactor * 0.65;
+    top.lerp(_cA.setHex(0x8fa2b5), overcastAmt * 0.62 * dayness);
+    hor.lerp(_cA.setHex(0xb4bfc6), overcastAmt * 0.55 * dayness);
+    bot.lerp(_cA.setHex(0x555c58), overcastAmt * 0.4 * dayness);
+    fogCol.lerp(_cA.setHex(0x9fb0bc), overcastAmt * 0.6 * dayness);
+  }
 
   sky.uniforms.topColor.value.copy(top);
   sky.uniforms.horizonColor.value.copy(hor);
@@ -777,8 +894,8 @@ function updateDayNight(dt, advance) {
   sky.uniforms.sunIntensity.value = clamp(sunI, 0, 1.4);
 
   scene.fog.color.copy(fogCol);
-  scene.fog.near = lerp(150, 55, nightFactor);
-  scene.fog.far = lerp(1500, 680, nightFactor);
+  scene.fog.near = lerp(150, 55, nightFactor) * (1 - overcastAmt * 0.3);
+  scene.fog.far = lerp(1500, 680, nightFactor) * (1 - overcastAmt * 0.35);
   hemi.intensity = lerp(0.75, 0.16, nightFactor);
   if ('environmentIntensity' in scene) scene.environmentIntensity = lerp(0.5, 0.14, nightFactor);
   hemi.color.copy(top).lerp(new THREE.Color(0xffffff), 0.35);
@@ -806,14 +923,27 @@ function updateDayNight(dt, advance) {
   world.starMat.opacity = nightFactor * 0.95;
   if (cloudMat) {
     cloudMat.color.copy(new THREE.Color(0xffffff)).lerp(new THREE.Color(0x2a3242), nightFactor);
+    cloudMat.color.lerp(_cA.setHex(0x707b88), overcastAmt * 0.55);
     cloudMat.emissive.copy(new THREE.Color(0xffffff)).multiplyScalar(lerp(0.18, 0.02, nightFactor));
+    cloudMat.opacity = 0.72 + overcastAmt * 0.24;
   }
+  // wet roads: grip + surface reflections ease in/out with the weather
+  const wetTarget = weatherKind === 'rain' ? 1 : 0;
+  currentWet = dt === 0 ? wetTarget : lerp(currentWet, wetTarget, Math.min(1, dt * 0.7));
+  const muTarget = weatherKind === 'rain' ? 0.72 : weatherKind === 'overcast' ? 0.97 : 1;
+  weatherMuCurrent = dt === 0 ? muTarget : lerp(weatherMuCurrent, muTarget, Math.min(1, dt * 2));
+  if (world.groundMat) {
+    world.groundMat.roughness = lerp(0.96, 0.38, currentWet);
+    world.groundMat.envMapIntensity = lerp(0.5, 1.7, currentWet);
+  }
+  updateRain(dt);
   // player headlight auto mode
   if (lightsMode === 'auto') setHeadlights(nightFactor > 0.3);
   // clock HUD
   const hh = Math.floor(h), mm = Math.floor((h - hh) * 60);
   $('clockVal').textContent = `${String(hh).padStart(2, '0')}:${String(mm).padStart(2, '0')}`;
   $('clockIcon').textContent = nightFactor > 0.6 ? '🌙' : (h < 8.5 ? '🌅' : (h > 17.5 ? '🌇' : '☀️'));
+  if ((Math.abs(h - lastEnvHour) > 0.25 || weatherKind !== lastEnvWeather) && performance.now() - lastEnvRealMs > 4000) refreshEnvironment();
 }
 
 // ------------------------------------------------------------------- input
@@ -822,13 +952,16 @@ const touch = { left: false, right: false, gas: false, brake: false, handbrake: 
 let mode = 'menu';            // menu | playing | paused
 let lightsMode = 'auto';      // auto | on | off
 let camModeIdx = 0;
-const CAM_MODES = ['Chase', 'Far', 'Hood'];
+const CAM_MODES = ['Chase', 'Far', 'Hood', 'Cockpit'];
 let transitionT = 1;
 const transitionFrom = new THREE.Vector3();
 const transitionLookFrom = new THREE.Vector3();
 let shakeAmt = 0;
 let flashAmt = 0;
 let garageFrom = 'menu';
+let photoMode = false;
+const photo = { yaw: 0.7, pitch: 0.3, dist: 9, auto: true, filterIdx: 0 };
+let photoDrag = null;
 
 addEventListener('keydown', (e) => {
   if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space', 'Tab'].includes(e.code)) e.preventDefault();
@@ -837,6 +970,7 @@ addEventListener('keydown', (e) => {
   if (e.code === 'KeyM') toggleSound();
   if (mode === 'playing') {
     if (e.code === 'KeyC') cycleCamera();
+    if (e.code === 'KeyF') togglePhoto();
     if (e.code === 'KeyL') {
       lightsMode = lightsMode === 'on' ? 'off' : 'on';
       setHeadlights(lightsMode === 'on');
@@ -850,6 +984,7 @@ addEventListener('keydown', (e) => {
     if (e.code === 'Enter') startDrive();
   }
   if (e.code === 'Escape' || e.code === 'KeyP') {
+    if (photoMode) { exitPhoto(); return; }
     if (!$('garagePanel').classList.contains('hidden')) { closeGarage(); return; }
     if (!$('helpPanel').classList.contains('hidden')) { $('helpPanel').classList.add('hidden'); return; }
     if (!$('bigMapPanel').classList.contains('hidden')) { $('bigMapPanel').classList.add('hidden'); return; }
@@ -1025,62 +1160,85 @@ function isOnRoad(x, z) {
 const ROAD_W_HALF = 8;
 
 let suspensionDist = 0;
-function updatePlayer(dt) {
+function updateTireFx(dt, tel) {
+  if (!tel || !player.model) return;
   const spec = player.spec;
-  const inp = readInput();
-  player.crashCooldown = Math.max(0, player.crashCooldown - dt);
-
-  const steerTarget = inp.steer;
-  const steerRateIn = steerTarget !== 0 ? 7.5 : 11;
-  player.steer += (steerTarget - player.steer) * Math.min(1, dt * steerRateIn);
-
-  // decompose velocity into forward / lateral
-  let fwdX = Math.sin(player.heading), fwdZ = Math.cos(player.heading);
-  let leftX = Math.cos(player.heading), leftZ = -Math.sin(player.heading);
-  let vf = player.vel.x * fwdX + player.vel.z * fwdZ;
-  let vl = player.vel.x * leftX + player.vel.z * leftZ;
-
-  const damageFactor = 1 - player.damage / 100 * 0.3;
-  const topSpeed = spec.topSpeed * damageFactor;
-  const offroad = !isOnRoad(player.group.position.x, player.group.position.z);
-
-  if (inp.throttle) {
-    const ratio = clamp(Math.max(0, vf) / topSpeed, 0, 1);
-    const engineFactor = Math.pow(1 - ratio * ratio, 0.65);
-    vf += spec.accel * damageFactor * engineFactor * dt;
+  const leftX = Math.cos(player.heading), leftZ = -Math.sin(player.heading);
+  const contact = (sx, sz) => player.model.localToWorld(new THREE.Vector3(sx * (spec.width / 2 - 0.02), 0.05, sz * spec.wheelbase / 2));
+  const spd = tel.spdTot;
+  const rearSliding = Math.abs(tel.alphaR) > 0.17 || tel.lockedR || tel.slipR > 0.22;
+  const frontSliding = Math.abs(tel.alphaF) > 0.22 || tel.lockedF || tel.slipF > 0.22;
+  const tireW = spec.wheelR * 0.72 * (spec.tireW || 1) * 0.95;
+  const mark = (key, sx, sz, strength) => {
+    const c = contact(sx, sz);
+    skidMarks.addPoint(key, c.x, c.z, leftX, leftZ, tireW, strength);
+  };
+  if (rearSliding && spd > 2.5) {
+    const st = clamp(Math.abs(tel.alphaR) * 1.8 + tel.slipR, 0.3, 1);
+    mark('RL', -1, -1, st); mark('RR', 1, -1, st);
+  } else { skidMarks.reset('RL'); skidMarks.reset('RR'); }
+  if (frontSliding && spd > 2.5) {
+    const st = clamp(Math.abs(tel.alphaF) * 1.8, 0.3, 1);
+    mark('FL', -1, 1, st); mark('FR', 1, 1, st);
+  } else { skidMarks.reset('FL'); skidMarks.reset('FR'); }
+  // tire smoke while sliding / spinning
+  if (spd > 4 && (rearSliding || frontSliding)) {
+    player._tireSmokeAcc = (player._tireSmokeAcc || 0) + dt * (4 + Math.abs(tel.alphaR) * 20 + tel.slipR * 8);
+    while (player._tireSmokeAcc > 1) {
+      player._tireSmokeAcc -= 1;
+      const rear = Math.random() < 0.75;
+      const c = contact(Math.random() < 0.5 ? -1 : 1, rear ? -1 : 1);
+      smokePool.spawn(c.x, 0.25, c.z,
+        player.vel.x * 0.2 + rand(-0.4, 0.4), rand(0.5, 1.4), player.vel.z * 0.2 + rand(-0.4, 0.4),
+        rand(0.5, 1.1), rand(0.3, 0.55), C_TIRE_SMOKE, 0.32, 2.2);
+    }
+  } else {
+    player._tireSmokeAcc = 0;
   }
-  if (inp.brake) {
-    if (vf > 0.6) vf -= spec.brake * dt;
-    else {
-      vf -= 5.5 * Math.max(0, 1 - (-vf) / 11) * dt;
+  // rain spray off the rear tires
+  if (save.settings.weather === 'rain' && spd > 7) {
+    player._sprayAcc = (player._sprayAcc || 0) + dt * spd * 0.55;
+    const fwdX = Math.sin(player.heading), fwdZ = Math.cos(player.heading);
+    while (player._sprayAcc > 1) {
+      player._sprayAcc -= 1;
+      const c = contact(Math.random() < 0.5 ? -1 : 1, -1);
+      smokePool.spawn(c.x, 0.2, c.z,
+        -fwdX * spd * 0.28 + rand(-0.5, 0.5), rand(0.6, 1.6), -fwdZ * spd * 0.28 + rand(-0.5, 0.5),
+        rand(0.3, 0.6), rand(0.18, 0.34), C_SPRAY, 0.4, 1.2);
     }
   }
-  if (inp.handbrake) vf *= Math.exp(-0.85 * dt);
-  // drag + rolling resistance (tuned so top speed lands near the spec sheet)
-  vf -= vf * 0.012 * dt;
-  vf -= vf * Math.abs(vf) * 0.00035 * dt;
-  if (!inp.throttle) vf -= Math.sign(vf) * Math.min(Math.abs(vf), 0.9 * dt);
-  if (offroad) vf *= Math.exp(-0.55 * dt);
-  if (Math.abs(vf) < 0.05 && !inp.throttle && !inp.brake) vf = 0;
+}
+function updatePlayer(dt) {
+  const spec = player.spec;
+  const raw = readInput();
+  player.crashCooldown = Math.max(0, player.crashCooldown - dt);
+  // smooth the pedals; steering is smoothed by the rack model in physics.js
+  player._thr = lerp(player._thr || 0, raw.throttle, Math.min(1, dt * (raw.throttle ? 4.5 : 7)));
+  player._brk = lerp(player._brk || 0, raw.brake, Math.min(1, dt * (raw.brake ? 6 : 8)));
+  if (Math.abs(player._thr) < 0.01) player._thr = 0;
+  if (Math.abs(player._brk) < 0.01) player._brk = 0;
+  const inp = { steer: raw.steer, throttle: player._thr, brake: player._brk, handbrake: raw.handbrake };
+  player.steer = lerp(player.steer, raw.steer, Math.min(1, dt * 9));
 
-  // steering (speed sensitive)
-  const speedAbs = Math.abs(vf);
-  const speedFactor = clamp(speedAbs / 5.5, 0, 1) / (1 + speedAbs * 0.026);
-  const dirSign = vf >= 0 ? 1 : -1;
-  player.heading += player.steer * spec.steerRate * speedFactor * dirSign * (inp.handbrake ? 1.5 : 1) * dt;
-
-  // lateral grip / drift
-  const grip = spec.grip * (inp.handbrake ? 0.16 : 1);
-  vl *= Math.exp(-grip * dt);
-
-  // recompose
-  fwdX = Math.sin(player.heading); fwdZ = Math.cos(player.heading);
-  leftX = Math.cos(player.heading); leftZ = -Math.sin(player.heading);
-  player.vel.x = fwdX * vf + leftX * vl;
-  player.vel.z = fwdZ * vf + leftZ * vl;
+  const offroad = !isOnRoad(player.group.position.x, player.group.position.z);
+  const env = {
+    abs: save.settings.abs !== false,
+    tc: save.settings.tc !== false,
+    sc: save.settings.sc !== false,
+    muFactor: (offroad ? 0.55 : 1) * weatherMuCurrent,
+    rolling: offroad ? 0.05 : 0.011,
+    tuning: save.tuning,
+  };
+  const nSub = clamp(Math.ceil(dt / 0.004), 1, 14);
+  const h = dt / nSub;
+  let tel = player._tel;
+  for (let i = 0; i < nSub; i++) tel = stepVehicle(player, h, inp, env);
+  player._tel = tel;
+  const vf = tel.u, vl = tel.v;
+  const speedAbs = tel.spdTot;
   player.vf = vf; player.vl = vl;
+  player.gear = tel.gear;
 
-  player.group.position.addScaledVector(player.vel, dt);
   player.group.position.y = 0;
 
   // world bounds
@@ -1093,50 +1251,52 @@ function updatePlayer(dt) {
       player.vel.multiplyScalar(0.4);
       if (player.crashCooldown <= 0) { audio.thud(); player.crashCooldown = 0.3; }
     }
+    player.drive.u = player.vel.x * Math.sin(player.heading) + player.vel.z * Math.cos(player.heading);
+    player.drive.v = player.vel.x * Math.cos(player.heading) - player.vel.z * Math.sin(player.heading);
   }
 
+  const preColSpeed = player.vel.length();
   collideBuildings();
   collideCircles(world.circleColliders, 0.4, 1.1, 'thud');
   collideTrafficAndParked();
+  if (preColSpeed > 6 && player.vel.length() < preColSpeed * 0.62) player.drive.r *= 0.35;
+  player.drive.u = player.vel.x * Math.sin(player.heading) + player.vel.z * Math.cos(player.heading);
+  player.drive.v = player.vel.x * Math.cos(player.heading) - player.vel.z * Math.sin(player.heading);
 
   // --- visuals ---
   player.group.rotation.y = player.heading;
   suspensionDist += Math.abs(vf) * dt;
   const bump = offroad ? Math.sin(suspensionDist * 1.7) * 0.03 * clamp(speedAbs / 8, 0, 1) : Math.sin(suspensionDist * 0.9) * 0.006;
-  const accelEst = clamp((vf - (player._lastVf || 0)) / Math.max(dt, 1e-4), -9, 9);
-  player._lastVf = vf;
-  const pitch = clamp(-accelEst * 0.0045, -0.05, 0.05) + (inp.brake && vf > 1 ? 0.018 : 0);
-  const roll = clamp(player.steer * vf * 0.0035, -0.06, 0.06);
+  const pitch = clamp(-(tel.ax || 0) * 0.0055, -0.055, 0.055) + (inp.brake > 0.05 && vf > 1 ? 0.012 : 0);
+  const roll = clamp((tel.ay || 0) * 0.0062, -0.07, 0.07);
   player.tilt.rotation.x = lerp(player.tilt.rotation.x, pitch, Math.min(1, dt * 7));
   player.tilt.rotation.z = lerp(player.tilt.rotation.z, roll, Math.min(1, dt * 6));
   player.tilt.position.y = bump;
 
-  // wheels
-  const steerVis = player.steer * 0.42;
+  // wheels (front/rear spin independently — lock & wheelspin included)
   const ud = player.model.userData;
-  ud.steerGroups[0].rotation.y = steerVis;
-  ud.steerGroups[1].rotation.y = steerVis;
-  player.wheelSpin += vf * dt / ud.wheelR;
-  for (const s of ud.spinGroups) s.rotation.x = player.wheelSpin;
+  const roadWheelAngle = tel.steerAngle || 0;
+  ud.steerGroups[0].rotation.y = roadWheelAngle;
+  ud.steerGroups[1].rotation.y = roadWheelAngle;
+  ud.spinGroups[0].rotation.x = player.drive.wheelAngF;
+  ud.spinGroups[1].rotation.x = player.drive.wheelAngF;
+  ud.spinGroups[2].rotation.x = player.drive.wheelAngR;
+  ud.spinGroups[3].rotation.x = player.drive.wheelAngR;
+  if (ud.steeringWheel) ud.steeringWheel.rotation.z = roadWheelAngle * 3.1;
+  if (ud.discMat) ud.discMat.emissiveIntensity = clamp(player.drive.brakeHeat * 1.7, 0, 1.9);
+  updateTireFx(dt, tel);
 
   // brake lights + headlight materials
-  const braking = inp.brake || inp.handbrake;
+  const braking = inp.brake > 0.02 || inp.handbrake;
   ud.tailMat.emissiveIntensity = braking ? 4.2 : (player.lightsOn ? 1.6 : 0.8);
   ud.headMat.emissiveIntensity = player.lightsOn ? 3.4 : 0.45;
 
-  // RPM / gear simulation
-  const kmh = Math.abs(vf) * 3.6;
-  const gearMax = [0, 42, 78, 116, 156, 198, 999];
-  let gear = 1;
-  while (gear < 6 && kmh > gearMax[gear]) gear++;
-  if (vf < -0.4) gear = 0;
-  player.gear = gear;
-  const lo = gear === 0 ? 0 : gearMax[gear - 1], hi = gearMax[Math.min(gear, 6)];
-  let rpmTarget = 0.16 + 0.78 * clamp((kmh - lo) / Math.max(1, hi - lo), 0, 1);
-  if (gear === 0) rpmTarget = 0.2 + 0.5 * clamp(-vf / 11, 0, 1);
-  if (inp.throttle) rpmTarget = Math.max(rpmTarget, 0.38);
-  if (Math.abs(vf) < 0.4 && inp.throttle) rpmTarget = 0.45 + inp.throttle * 0.25;
-  player.rpm = lerp(player.rpm, clamp(rpmTarget, 0.08, 1), Math.min(1, dt * 9));
+  // RPM / gear from the powertrain model
+  player.rpm = lerp(player.rpm, clamp(tel.rpm / 7600, 0.06, 1), Math.min(1, dt * 10));
+  player.gear = tel.gear;
+  // exhaust backfire on a sharp throttle lift at high rpm
+  if ((player._prevThr || 0) > 0.65 && inp.throttle < 0.15 && player.rpm > 0.55 && Math.random() < 0.35) audio.backfire();
+  player._prevThr = inp.throttle;
 
   // smoke / fire from a wrecked engine
   if (player.damage > 52) {
@@ -1187,6 +1347,9 @@ function resetCarToRoad() {
   player.vel.set(0, 0, 0);
   player.vf = 0; player.vl = 0;
   player.group.rotation.y = player.heading;
+  player.drive = makeDriveState();
+  player._thr = 0; player._brk = 0;
+  for (const k of ['FL', 'FR', 'RL', 'RR']) skidMarks.reset(k);
   toast('Car reset to the nearest road.');
   audio.thud();
 }
@@ -1215,7 +1378,22 @@ function updateCamera(dt) {
     camPos.set(cx, cy, cz);
     camera.position.copy(camPos);
     camera.lookAt(pos.x, 0.9, pos.z);
+    camera.near = 0.1;
     camera.fov = lerp(camera.fov, 54, Math.min(1, dt * 3));
+    camera.updateProjectionMatrix();
+    return;
+  }
+  if (photoMode) {
+    if (photo.auto && !photoDrag) photo.yaw += dt * 0.1;
+    const cp = Math.cos(photo.pitch);
+    camera.position.set(
+      pos.x + Math.sin(photo.yaw) * cp * photo.dist,
+      Math.max(0.6, pos.y + 1.1 + Math.sin(photo.pitch) * photo.dist),
+      pos.z + Math.cos(photo.yaw) * cp * photo.dist
+    );
+    camera.lookAt(pos.x, pos.y + 1.0, pos.z);
+    camera.near = 0.1;
+    camera.fov = lerp(camera.fov, 50, Math.min(1, dt * 4));
     camera.updateProjectionMatrix();
     return;
   }
@@ -1223,15 +1401,25 @@ function updateCamera(dt) {
   let desired = _v1;
   let lookTarget = _v2;
   let fovTarget = 66;
-  if (modeName === 'Hood') {
+  if (modeName === 'Cockpit') {
+    const ud = player.model.userData;
+    const headY = ud.cabinY + player.spec.cabinH * 0.28;
+    desired.copy(player.model.localToWorld(new THREE.Vector3(ud.driverX, headY, ud.cabinCenterZ + 0.02)));
+    lookTarget.copy(player.model.localToWorld(new THREE.Vector3(ud.driverX, ud.cabinY + 0.02, ud.cabinCenterZ + 16)));
+    fovTarget = 68;
+    camera.near = 0.05;
+    camera.position.copy(desired);
+  } else if (modeName === 'Hood') {
     const camZ = player.spec.length / 2 - (player.spec.nose || 1.2) + 0.1;
     const local = new THREE.Vector3(0, 1.26, camZ);
     desired.copy(player.model.localToWorld(local.clone()));
     const ahead = player.model.localToWorld(new THREE.Vector3(0, 0.95, camZ + 14));
     lookTarget.copy(ahead);
     fovTarget = 74;
+    camera.near = 0.1;
     camera.position.copy(desired);
   } else {
+    camera.near = 0.1;
     const dist = modeName === 'Far' ? 14.5 : 8.6;
     const height = modeName === 'Far' ? 5.2 : 3.1;
     // lag the camera heading slightly behind velocity for a dynamic feel
@@ -1332,7 +1520,7 @@ function toast(msg, type = '') {
 
 const ARC_LEN = 396;
 function updateSpeedoHUD(inp) {
-  const kmh = Math.abs(player.vf) * 3.6;
+  const kmh = Math.hypot(player.vf || 0, player.vl || 0) * 3.6;
   const frac = clamp(kmh / 260, 0, 1);
   $('speedVal').textContent = Math.round(kmh);
   $('speedArc').style.strokeDashoffset = ARC_LEN * (1 - frac);
@@ -1501,6 +1689,48 @@ function updateMenuCarInfo() {
 updateMenuCarInfo();
 
 const CAR_EMOJI = { swiftline: '🚗', aurora: '🚙', spectre: '🏎️', titan: '🛻' };
+const UPGRADE_DEFS = [
+  { id: 'engine', name: 'Engine', icon: '🔧', desc: '+7% power, +5% torque per level', costs: [300, 550, 900, 1500, 2400] },
+  { id: 'tires', name: 'Tires', icon: '🛞', desc: '+3.5% grip and wider rubber per level', costs: [250, 450, 750, 1200, 2000] },
+  { id: 'brakes', name: 'Brakes', icon: '🛑', desc: '+6% brake force per level', costs: [250, 450, 750, 1200, 2000] },
+  { id: 'weight', name: 'Weight reduction', icon: '🪶', desc: '−2.5% mass per level (sharper everywhere)', costs: [300, 550, 900, 1500, 2400] },
+  { id: 'aero', name: 'Aerodynamics', icon: '🌬️', desc: '+18% downforce per level (adds drag; lvl 3 adds a wing)', costs: [300, 550, 900, 1500, 2400] },
+];
+function renderUpgrades() {
+  const box = $('upgradeList');
+  box.innerHTML = '';
+  for (const def of UPGRADE_DEFS) {
+    const lvl = save.upgrades[def.id] || 0;
+    const maxed = lvl >= 5;
+    const cost = maxed ? 0 : def.costs[lvl];
+    const row = document.createElement('div');
+    row.className = 'upgrade-row';
+    const pips = '●'.repeat(lvl) + '○'.repeat(5 - lvl);
+    row.innerHTML = `
+      <div class="upgrade-info">
+        <div class="upgrade-name">${def.icon} ${def.name} <span class="pips">${pips}</span></div>
+        <div class="upgrade-desc">${def.desc}</div>
+      </div>`;
+    const btn = document.createElement('button');
+    btn.className = 'upgrade-buy' + (maxed ? ' maxed' : '');
+    btn.textContent = maxed ? 'MAX' : fmtMoney(cost);
+    btn.disabled = maxed || save.cash < cost;
+    btn.addEventListener('click', () => {
+      if (save.cash < cost) { toast('Not enough cash — finish delivery runs to earn more.', 'bad'); audio.fail(); return; }
+      save.cash -= cost;
+      save.upgrades[def.id] = lvl + 1;
+      persist();
+      updateCashHUD();
+      buildPlayerCar();
+      renderGarage();
+      audio.cash();
+      toast(`${def.icon} ${def.name} upgraded to level ${lvl + 1}!`, 'good');
+    });
+    row.appendChild(btn);
+    box.appendChild(row);
+  }
+}
+
 function renderGarage() {
   const cards = $('carCards');
   cards.innerHTML = '';
@@ -1516,7 +1746,7 @@ function renderGarage() {
     });
     cards.appendChild(el);
   }
-  const spec = specById(save.carId);
+  const spec = getEffectiveSpec(specById(save.carId));
   $('garageCarName').textContent = spec.name;
   $('garageCarDesc').textContent = spec.desc;
   const stats = [
@@ -1548,6 +1778,7 @@ function renderGarage() {
     sw.appendChild(el);
   });
   $('colorName').textContent = PAINT_COLORS[save.colorIdx].name;
+  renderUpgrades();
   updateMenuCarInfo();
 }
 renderGarage();
@@ -1599,6 +1830,7 @@ function startDrive() {
   setHeadlights(lightsMode === 'on' || (lightsMode === 'auto' && nightFactor > 0.3));
 }
 function quitToMenu() {
+  if (photoMode) exitPhoto();
   mode = 'menu';
   closePause();
   $('pausePanel').classList.add('hidden');
@@ -1614,6 +1846,63 @@ function quitToMenu() {
   updateDamageHUD();
   camPos.set(SPAWN.x - 10, 3, SPAWN.z + 6);
 }
+
+const PHOTO_FILTERS = [
+  { name: 'Vivid', css: '' },
+  { name: 'Golden Hour', css: 'sepia(0.35) saturate(1.3) hue-rotate(-12deg) contrast(1.05)' },
+  { name: 'Noir', css: 'grayscale(1) contrast(1.25)' },
+  { name: 'Cross-processed', css: 'saturate(1.7) hue-rotate(15deg) contrast(1.1)' },
+];
+function applyPhotoFilter() {
+  renderer.domElement.style.filter = PHOTO_FILTERS[photo.filterIdx].css;
+  $('photoFilter').textContent = 'Filter: ' + PHOTO_FILTERS[photo.filterIdx].name;
+}
+function enterPhoto() {
+  if (mode !== 'playing' || photoMode) return;
+  photoMode = true;
+  keys.clear();
+  player.vf = 0; player.vl = 0;
+  $('hud').classList.add('hidden');
+  $('bigMapPanel').classList.add('hidden');
+  $('touchControls').classList.add('hidden');
+  $('photoBar').classList.remove('hidden');
+  applyPhotoFilter();
+}
+function exitPhoto() {
+  if (!photoMode) return;
+  photoMode = false;
+  photoDrag = null;
+  renderer.domElement.style.filter = '';
+  $('photoBar').classList.add('hidden');
+  if (mode === 'playing') {
+    $('hud').classList.remove('hidden');
+    if (isTouch) $('touchControls').classList.remove('hidden');
+  }
+  keys.clear();
+  const pp = player.group.position;
+  camPos.set(pp.x - Math.sin(player.heading) * 9, 3.2, pp.z - Math.cos(player.heading) * 9);
+  transitionFrom.copy(camera.position);
+  transitionLookFrom.copy(pp); transitionLookFrom.y += 1.1;
+  transitionT = 0;
+}
+function togglePhoto() { if (photoMode) exitPhoto(); else enterPhoto(); }
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (!photoMode) return;
+  photoDrag = { x: e.clientX, y: e.clientY };
+});
+addEventListener('pointermove', (e) => {
+  if (!photoDrag || !photoMode) return;
+  photo.yaw -= (e.clientX - photoDrag.x) * 0.005;
+  photo.pitch = clamp(photo.pitch - (e.clientY - photoDrag.y) * 0.004, 0.03, 1.35);
+  photoDrag = { x: e.clientX, y: e.clientY };
+});
+addEventListener('pointerup', () => { photoDrag = null; });
+addEventListener('pointercancel', () => { photoDrag = null; });
+renderer.domElement.addEventListener('wheel', (e) => {
+  if (!photoMode) return;
+  e.preventDefault();
+  photo.dist = clamp(photo.dist + Math.sign(e.deltaY) * 1.2, 3.5, 28);
+}, { passive: false });
 
 // wire buttons
 $('btnDrive').addEventListener('click', startDrive);
@@ -1636,6 +1925,16 @@ $('btnLights').addEventListener('click', () => {
 $('btnSound').addEventListener('click', toggleSound);
 $('btnMap').addEventListener('click', () => toggleBigMap());
 $('btnPause').addEventListener('click', () => (mode === 'playing' ? openPause() : closePause()));
+$('btnPhoto').addEventListener('click', togglePhoto);
+$('photoDone').addEventListener('click', exitPhoto);
+$('photoAuto').addEventListener('click', (e) => {
+  photo.auto = !photo.auto;
+  e.currentTarget.classList.toggle('on', photo.auto);
+});
+$('photoFilter').addEventListener('click', () => {
+  photo.filterIdx = (photo.filterIdx + 1) % PHOTO_FILTERS.length;
+  applyPhotoFilter();
+});
 $('missionBanner').addEventListener('click', acceptMission);
 $('minimapWrap').addEventListener('click', () => toggleBigMap(true));
 
@@ -1652,6 +1951,9 @@ function toggleSound() {
 // settings wiring
 function applyQuality() {
   const q = save.settings.quality;
+  useBloom = q === 'high';
+  composer.setPixelRatio(q === 'high' ? Math.min(devicePixelRatio, 2) : q === 'medium' ? Math.min(devicePixelRatio, 1.5) : 1);
+  composer.setSize(innerWidth, innerHeight);
   if (q === 'high') {
     renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
     sun.castShadow = true;
@@ -1665,6 +1967,12 @@ function applyQuality() {
     sun.castShadow = false;
   }
 }
+function updateTuningLabels() {
+  $('setSteerSpeedVal').textContent = Number(save.tuning.steer).toFixed(2) + '×';
+  $('setBrakeBiasVal').textContent = Math.round(save.tuning.brakeBias) + '%';
+  $('setDiffVal').textContent = Math.round(save.tuning.diff) + '%';
+  $('setAeroVal').textContent = Number(save.tuning.aero).toFixed(1) + '×';
+}
 function applySettingsToUI() {
   $('setTraffic').value = save.settings.traffic;
   $('setTrafficVal').textContent = `${save.settings.traffic} cars`;
@@ -1675,6 +1983,15 @@ function applySettingsToUI() {
   $('setAutoMission').checked = save.settings.autoMission;
   $('btnSound').textContent = save.settings.sound ? '🔊' : '🔇';
   $('btnSound').classList.toggle('off', !save.settings.sound);
+  $('setWeather').value = save.settings.weather || 'clear';
+  $('setABS').checked = save.settings.abs !== false;
+  $('setTC').checked = save.settings.tc !== false;
+  $('setSC').checked = save.settings.sc !== false;
+  $('setSteerSpeed').value = save.tuning.steer;
+  $('setBrakeBias').value = save.tuning.brakeBias;
+  $('setDiff').value = save.tuning.diff;
+  $('setAero').value = save.tuning.aero;
+  updateTuningLabels();
 }
 applySettingsToUI();
 applyQuality();
@@ -1700,6 +2017,30 @@ $('setAutoMission').addEventListener('change', (e) => {
   persist();
   if (save.settings.autoMission && mission && mission.state === 'offer') acceptMission();
 });
+$('setWeather').addEventListener('change', (e) => {
+  save.settings.weather = e.target.value;
+  persist();
+  refreshEnvironment();
+  const names = { clear: '☀️ Clear skies', overcast: '☁️ Overcast', rain: '🌧️ Rain — roads are wet, grip is down' };
+  toast(names[save.settings.weather]);
+});
+$('setABS').addEventListener('change', (e) => {
+  save.settings.abs = e.target.checked; persist();
+  toast(e.target.checked ? 'ABS on' : '⚠️ ABS off — wheels can lock up under hard braking');
+});
+$('setTC').addEventListener('change', (e) => {
+  save.settings.tc = e.target.checked; persist();
+  toast(e.target.checked ? 'Traction control on' : '⚠️ TC off — expect wheelspin off the line');
+});
+$('setSC').addEventListener('change', (e) => {
+  save.settings.sc = e.target.checked; persist();
+  toast(e.target.checked ? 'Stability control on' : '⚠️ Stability off — the car will happily spin (counter-steer!)');
+});
+$('setSteerSpeed').addEventListener('input', (e) => { save.tuning.steer = parseFloat(e.target.value); updateTuningLabels(); persist(); });
+$('setBrakeBias').addEventListener('input', (e) => { save.tuning.brakeBias = parseInt(e.target.value, 10); updateTuningLabels(); persist(); });
+$('setDiff').addEventListener('input', (e) => { save.tuning.diff = parseInt(e.target.value, 10); updateTuningLabels(); persist(); });
+$('setAero').addEventListener('input', (e) => { save.tuning.aero = parseFloat(e.target.value); updateTuningLabels(); persist(); });
+
 document.querySelectorAll('[data-time]').forEach((btn) => {
   btn.addEventListener('click', () => {
     save.timeOfDay = parseFloat(btn.dataset.time);
@@ -1713,6 +2054,7 @@ addEventListener('resize', () => {
   camera.aspect = innerWidth / innerHeight;
   camera.updateProjectionMatrix();
   renderer.setSize(innerWidth, innerHeight);
+  composer.setSize(innerWidth, innerHeight);
 });
 
 // ------------------------------------------------------------------- main loop
@@ -1745,8 +2087,8 @@ function animate() {
     updatePedestrians(dt);
 
     if (mode === 'playing') {
-      updatePlayer(dt);
-      updateMission(dt);
+      if (!photoMode) updatePlayer(dt);
+      if (!photoMode) updateMission(dt);
       updateRepair(dt);
       smokePool.update(dt);
       sparkPool.update(dt);
@@ -1757,7 +2099,8 @@ function animate() {
       }
       // audio
       const skid = clamp((Math.abs(player.vl) - 1.6) / 7, 0, 1) * clamp(Math.abs(player.vf) / 16, 0, 1);
-      audio.update(player.rpm, Math.abs(player.vf) / (player.spec?.topSpeed || 50), readInput().throttle, skid, true);
+      if (photoMode) audio.update(0, 0, 0, 0, false);
+      else audio.update(player.rpm, Math.abs(player.vf) / (player.spec?.topSpeed || 50), readInput().throttle, skid, true);
       // HUD (throttled text bits at ~30Hz)
       hudTick += dt;
       if (hudTick > 0.033) {
@@ -1784,7 +2127,8 @@ function animate() {
   updateCamera(dt);
   if (mode === 'playing') drawMinimap();
 
-  renderer.render(scene, camera);
+  if (useBloom) composer.render();
+  else renderer.render(scene, camera);
   if (firstFrame) {
     firstFrame = false;
     $('loading').style.display = 'none';

@@ -56,6 +56,7 @@ export class GameAudio {
     };
     this.skid = makeNoise('bandpass', 900, 1.4);   // tyre squeal
     this.wind = makeNoise('lowpass', 500, 0.4);    // wind rush
+    this.exhaust = makeNoise('bandpass', 320, 0.7); // exhaust bark under load
 
     this.started = true;
   }
@@ -84,6 +85,8 @@ export class GameAudio {
     this.skid.g.gain.setTargetAtTime(Math.min(0.16, skidAmt * 0.2) * (running ? 1 : 0), t, 0.06);
     this.skid.f.frequency.setTargetAtTime(700 + skidAmt * 900, t, 0.1);
     this.wind.g.gain.setTargetAtTime(running ? Math.pow(speedNorm, 2) * 0.11 : 0, t, 0.15);
+    this.exhaust.g.gain.setTargetAtTime(running ? 0.012 + throttle * 0.075 + rpm * 0.02 : 0, t, 0.06);
+    this.exhaust.f.frequency.setTargetAtTime(240 + rpm * 750, t, 0.08);
   }
 
   _burst(duration, filterType, freq, gainVal, sweepTo = null) {
@@ -121,6 +124,13 @@ export class GameAudio {
   }
 
   thud() { this._burst(0.12, 'lowpass', 300, 0.25, 90); }
+
+  backfire() {
+    if (!this.ctx) return;
+    this._burst(0.16, 'lowpass', 700, 0.3, 110);
+    this._burst(0.07, 'highpass', 1800, 0.14);
+    if (Math.random() > 0.5) this._burst(0.1, 'lowpass', 500, 0.16, 140);
+  }
 
   horn(dual = true) {
     if (!this.ctx) return;

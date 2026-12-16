@@ -35,6 +35,18 @@ npm run preview    # preview the production build
   your headlights (real spotlights + light cones) cut through the dark.
 - **Damage model** — hits cost speed and bodywork. Too much damage and the
   engine smokes… then catches fire. Repair at any orange **AUTO REPAIR** bay.
+- **Forza-style handling** — per-axle tire model with slip angles, friction-ellipse
+  combined grip, load transfer, locked-wheel detection and engine torque curves
+  through real gear ratios. Optional ABS, traction and stability control.
+- **Cockpit view** — full interior (seats, dashboard, working steering wheel)
+  with a driver's-eye camera. Plus chase, far and hood cameras.
+- **Weather** — clear, overcast or rain: wet reflective roads, visible rain
+  streaks, tire spray and reduced grip.
+- **Photo mode** (F) — orbit/zoom the camera around the car with cinematic
+  filters and auto-orbit.
+- **Upgrades & tuning** — spend delivery cash on engine, tires, brakes,
+  weight and aero levels per car; tune steering speed, brake bias, differential
+  lock and downforce in the pause menu.
 
 ## Driving
 
@@ -42,7 +54,8 @@ npm run preview    # preview the production build
 | --- | --- |
 | `W A S D` / arrows | Drive / steer |
 | `Space` | Handbrake — drift |
-| `C` | Chase → far → hood camera |
+| `C` | Chase → far → hood → cockpit camera |
+| `F` | Photo mode (drag to orbit, scroll to zoom) |
 | `L` | Headlights (auto at night) |
 | `H` | Horn |
 | `R` | Reset car to nearest road |
@@ -69,23 +82,30 @@ Four procedural cars with distinct handling, speed and bodywork:
 - **Spectre RS** — low sports coupé, huge top end, loves to drift
 - **Titan BRX** — tall muscle SUV, tough and planted
 
-Each has 10 paint colours and its own acceleration / braking / grip / steering
-character, simulated with a simple bicycle-style arcade model: speed-sensitive
-steering, velocity decomposed into forward/lateral components, grip vs.
-handbrake drift, body pitch & roll, spinning/steering wheels and gear/RPM
-simulation for the dashboard.
+Each has 10 paint colours and its own mass, weight distribution, drivetrain
+(FWD/RWD/AWD), torque curve and gear speeds, simulated with a per-axle bicycle
+tire model: slip angles in the wheel frame, friction-ellipse combined slip,
+longitudinal load transfer, downforce, per-axle ABS/TC limits, handbrake rear
+lock, engine braking and shift delays — body pitch & roll and independent
+front/rear wheel spin all come out of the physics. Delivery routes are timed
+against par with ⭐ medals and cash bonuses for fast runs.
 
 ## Settings (pause menu)
 
 - Traffic density (0–20 cars)
-- Graphics quality (pixel ratio + shadow resolution)
+- Graphics quality (pixel ratio + shadow resolution; High enables bloom)
 - Day-cycle speed and one-click time-of-day presets (morning/noon/sunset/night)
+- Weather: clear / overcast / rain (rain = wet roads, ~28% less grip)
+- Driving aids: ABS, traction control, stability control (turn them off for
+  wheelspin, lock-ups and proper spins)
+- Tuning: steering speed, brake bias, differential lock, aero downforce
 - Camera shake, sound, auto-start delivery runs
 
 ## Tech
 
-- **Three.js** (WebGL) — ACES tone mapping, PCF soft shadows that follow the
-  player, PMREM room environment for car paint reflections, instanced trees
+- **Three.js** (WebGL) — ACES tone mapping, bloom post-processing on High,
+  PCF soft shadows that follow the player, PMREM environment baked from the
+  sky shader (sunsets tint the paintwork), skid-mark decals, instanced trees
   and lamps, custom shaders for the sky dome and particles.
 - **Procedural everything** — canvas-generated road/facade/minimap textures
   with lit-window emissive maps, cars modelled from code (clearcoat paint,
@@ -98,14 +118,15 @@ simulation for the dashboard.
 
 ```
 index.html        HUD, menus and panels markup
-src/main.js       Game loop, player physics, traffic AI, missions, HUD, cameras
+src/main.js       Game loop, traffic AI, missions, HUD, cameras, weather, photo mode
+src/physics.js    Vehicle dynamics (tire model, powertrain) + skid marks
 src/world.js      City generation: roads, buildings, parks, lamps, skyline
-src/car.js        Car catalogue + procedural car model builder
+src/car.js        Car catalogue + procedural car/interior model builder
 src/audio.js      WebAudio engine/skid/crash synthesis
 src/style.css     All UI styling
 ```
 
 ## Roadmap ideas
 
-- Weather (rain, wet-road reflections), more districts, races, police,
-  fuel/charging, photo mode, gamepad support.
+- More districts, circuit/sprint race events with leaderboards, police
+  pursuits, fuel/charging, gamepad support, replay mode.

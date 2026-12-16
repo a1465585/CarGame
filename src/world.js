@@ -326,10 +326,8 @@ export function createWorld(scene) {
 
   // ---- ground ----
   const groundTex = drawGround(2048, true);
-  const ground = new THREE.Mesh(
-    new THREE.PlaneGeometry(WORLD_SPAN, WORLD_SPAN),
-    new THREE.MeshStandardMaterial({ map: groundTex, roughness: 0.96, metalness: 0 })
-  );
+  const groundMat = new THREE.MeshStandardMaterial({ map: groundTex, roughness: 0.96, metalness: 0, envMapIntensity: 0.5 });
+  const ground = new THREE.Mesh(new THREE.PlaneGeometry(WORLD_SPAN, WORLD_SPAN), groundMat);
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
   scene.add(ground);
@@ -657,7 +655,7 @@ export function createWorld(scene) {
   return {
     colliders, circleColliders, repairStations, parkedSpots, sidewalkPeds,
     windowMaterials, lampHeadMat, lampGlowMat, starMat,
-    minimapTexture, cloudGroup, updateTrafficLights,
+    minimapTexture, cloudGroup, updateTrafficLights, groundMat,
     groundWorldToMinimap: (wx, wz, size) => ({
       x: ((wx + WORLD_SPAN / 2) / WORLD_SPAN) * size,
       y: ((wz + WORLD_SPAN / 2) / WORLD_SPAN) * size,

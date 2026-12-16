@@ -356,3 +356,36 @@ kbd {
   .setting-row label { flex-basis: 122px; }
   #topCenter { top: 58px; }
 }
+
+/* photo mode */
+#photoBar {
+  position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+  z-index: 55; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; justify-content: center;
+  background: var(--panel); border: 1px solid var(--stroke); border-radius: 14px;
+  padding: 10px 16px; backdrop-filter: blur(10px); box-shadow: 0 12px 36px rgba(0,0,0,0.5);
+  max-width: 94vw;
+}
+.photo-label { font-weight: 900; letter-spacing: 0.08em; font-size: 14px; }
+.photo-hint { font-weight: 600; color: var(--muted); font-size: 12px; letter-spacing: 0; }
+.small-btn { flex: 0 0 auto; padding: 8px 14px; }
+.small-btn.on { border-color: var(--accent); color: var(--accent); }
+
+/* upgrades */
+.upgrade-row {
+  display: flex; align-items: center; gap: 12px;
+  background: rgba(255,255,255,0.05); border: 1px solid var(--stroke);
+  border-radius: 12px; padding: 10px 14px; margin: 8px 0;
+}
+.upgrade-info { flex: 1; min-width: 0; }
+.upgrade-name { font-weight: 800; font-size: 14px; }
+.upgrade-desc { font-size: 12px; color: var(--muted); margin-top: 1px; }
+.pips { color: var(--accent); letter-spacing: 2px; font-size: 13px; white-space: nowrap; }
+.upgrade-buy {
+  background: linear-gradient(180deg, #ffc44d, #f59a16); color: #231300;
+  border: none; border-radius: 9px; padding: 9px 14px; font-weight: 900; font-size: 13px;
+  cursor: pointer; min-width: 86px; flex: none;
+}
+.upgrade-buy:hover { filter: brightness(1.08); }
+.upgrade-buy:disabled { opacity: 0.4; cursor: default; filter: grayscale(0.6); }
+.upgrade-buy.maxed { background: rgba(55,214,122,0.25); color: var(--accent2); }
+#setSteerSpeedVal, #setBrakeBiasVal, #setDiffVal, #setAeroVal { min-width: 52px; text-align: right; font-variant-numeric: tabular-nums; font-weight: 700; }

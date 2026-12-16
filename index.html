@@ -51,6 +51,7 @@
         <button class="icon-btn" id="btnLights" title="Headlights (L)">💡</button>
         <button class="icon-btn" id="btnSound" title="Sound (M)">🔊</button>
         <button class="icon-btn" id="btnMap" title="Map (Tab)">🗺️</button>
+        <button class="icon-btn" id="btnPhoto" title="Photo mode (F)">📸</button>
         <button class="icon-btn" id="btnPause" title="Pause (Esc)">⏸️</button>
       </div>
 
@@ -94,6 +95,14 @@
         <span><kbd>R</kbd> reset car</span>
         <span><kbd>Esc</kbd> pause</span>
       </div>
+    </div>
+
+    <!-- photo mode bar -->
+    <div id="photoBar" class="hidden">
+      <span class="photo-label">📸 PHOTO MODE <span class="photo-hint">drag to orbit · scroll to zoom</span></span>
+      <button id="photoFilter" class="menu-btn small-btn">Filter: Vivid</button>
+      <button id="photoAuto" class="menu-btn small-btn on">Auto-orbit</button>
+      <button id="photoDone" class="menu-btn small-btn">Done (F)</button>
     </div>
 
     <!-- touch controls -->
@@ -152,7 +161,9 @@
             <div id="colorName">Glacier White</div>
           </div>
         </div>
-        <div class="panel-foot-note">New car &amp; colour apply instantly — in the menu and mid-drive.</div>
+        <h3 class="section-title">Performance upgrades</h3>
+        <div id="upgradeList"></div>
+        <div class="panel-foot-note">New car, colour and upgrades apply instantly — in the menu and mid-drive.</div>
       </div>
     </div>
 
@@ -165,7 +176,8 @@
           <div><kbd>S</kbd> / <kbd>↓</kbd></div><div>Brake / reverse</div>
           <div><kbd>A</kbd><kbd>D</kbd> / <kbd>←</kbd><kbd>→</kbd></div><div>Steer</div>
           <div><kbd>Space</kbd></div><div>Handbrake (drift!)</div>
-          <div><kbd>C</kbd></div><div>Cycle camera (chase · far · hood)</div>
+          <div><kbd>C</kbd></div><div>Cycle camera (chase · far · hood · cockpit)</div>
+          <div><kbd>F</kbd></div><div>Photo mode — drag to orbit, scroll to zoom</div>
           <div><kbd>L</kbd></div><div>Headlights on/off (auto at night)</div>
           <div><kbd>H</kbd></div><div>Horn</div>
           <div><kbd>R</kbd></div><div>Reset car to nearest road</div>
@@ -178,7 +190,9 @@
         <ul class="howto">
           <li>🎯 Follow the green beacon to earn cash. Each run has 3 checkpoints against the clock.</li>
           <li>🔧 Park in a marked <b>AUTO REPAIR</b> forecourt to fix crash damage ($120).</li>
-          <li>🌇 The city runs on a full day/night cycle — streetlights, lit windows and your headlights switch on at dusk.</li>
+          <li>🌇 The city runs on a full day/night cycle — streetlights, lit windows and your headlights switch on at dusk. Set rain in Pause → Settings for wet roads and reduced grip.</li>
+          <li>🔧 Spend cash in the Garage on upgrades (engine, tires, brakes, weight, aero) and tune steering, brake bias, differential and downforce in Pause → Settings.</li>
+          <li>📸 Press <kbd>F</kbd> for photo mode: orbit, zoom and apply filters for your perfect shot.</li>
           <li>💥 Crashes cost speed and damage. Heavy damage = smoke, then fire. Drive gently, drift responsibly.</li>
           <li>📱 On touch screens use the on-screen pedals and steering buttons.</li>
         </ul>
@@ -253,6 +267,50 @@
         <div class="setting-row">
           <label for="setAutoMission">Auto-start delivery runs</label>
           <input type="checkbox" id="setAutoMission" checked />
+        </div>
+        <div class="setting-row">
+          <label for="setWeather">Weather</label>
+          <select id="setWeather">
+            <option value="clear" selected>☀️ Clear</option>
+            <option value="overcast">☁️ Overcast</option>
+            <option value="rain">🌧️ Rain (wet roads, less grip)</option>
+          </select>
+        </div>
+
+        <h3 class="section-title">Driving aids</h3>
+        <div class="setting-row">
+          <label for="setABS">ABS (anti-lock brakes)</label>
+          <input type="checkbox" id="setABS" checked />
+        </div>
+        <div class="setting-row">
+          <label for="setTC">Traction control</label>
+          <input type="checkbox" id="setTC" checked />
+        </div>
+        <div class="setting-row">
+          <label for="setSC">Stability control</label>
+          <input type="checkbox" id="setSC" checked />
+        </div>
+
+        <h3 class="section-title">Tuning</h3>
+        <div class="setting-row">
+          <label for="setSteerSpeed">Steering speed</label>
+          <input type="range" id="setSteerSpeed" min="0.7" max="1.4" step="0.05" value="1" />
+          <span id="setSteerSpeedVal">1.00×</span>
+        </div>
+        <div class="setting-row">
+          <label for="setBrakeBias">Brake bias (front)</label>
+          <input type="range" id="setBrakeBias" min="50" max="70" step="1" value="60" />
+          <span id="setBrakeBiasVal">60%</span>
+        </div>
+        <div class="setting-row">
+          <label for="setDiff">Differential lock</label>
+          <input type="range" id="setDiff" min="0" max="100" step="5" value="50" />
+          <span id="setDiffVal">50%</span>
+        </div>
+        <div class="setting-row">
+          <label for="setAero">Aero downforce</label>
+          <input type="range" id="setAero" min="0.4" max="1.8" step="0.1" value="1" />
+          <span id="setAeroVal">1.0×</span>
         </div>
       </div>
     </div>
