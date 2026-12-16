@@ -1,0 +1,265 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <meta name="theme-color" content="#0b0e13" />
+    <title>Meridian — Open World Driving</title>
+    <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚗</text></svg>" />
+  </head>
+  <body>
+    <div id="app"></div>
+    <div id="damageVignette"></div>
+    <div id="flashVignette"></div>
+
+    <!-- ======================= HUD ======================= -->
+    <div id="hud" class="hidden">
+      <div id="topLeft">
+        <div class="hud-chip" id="cashChip">
+          <span class="chip-label">CASH</span>
+          <span id="cashVal">$500</span>
+        </div>
+        <div class="hud-chip" id="damageChip">
+          <span class="chip-label">DAMAGE</span>
+          <div class="bar-track"><div id="damageFill"></div></div>
+          <span id="damageVal">0%</span>
+        </div>
+      </div>
+
+      <div id="topCenter">
+        <div id="missionBanner" class="hidden">
+          <div id="missionMain">
+            <span id="missionIcon">◉</span>
+            <div id="missionTexts">
+              <div id="missionTitle">Delivery run</div>
+              <div id="missionSub"><span id="missionDist">0 m</span> · <span id="missionReward">$800</span></div>
+            </div>
+            <div id="missionTimerWrap"><span id="missionTimer">0:00</span><div class="bar-track thin"><div id="timerFill"></div></div></div>
+          </div>
+          <div id="navArrowWrap"><div id="navArrow">➤</div></div>
+        </div>
+        <div id="centerMsg" class="hidden"></div>
+        <div id="repairPrompt" class="hidden">
+          <div>🔧 Repairing… hold still</div>
+          <div class="bar-track"><div id="repairFill"></div></div>
+        </div>
+      </div>
+
+      <div id="topRight">
+        <div class="hud-chip" id="clockChip"><span id="clockIcon">☀️</span><span id="clockVal">15:40</span></div>
+        <button class="icon-btn" id="btnCamera" title="Camera (C)">📷</button>
+        <button class="icon-btn" id="btnLights" title="Headlights (L)">💡</button>
+        <button class="icon-btn" id="btnSound" title="Sound (M)">🔊</button>
+        <button class="icon-btn" id="btnMap" title="Map (Tab)">🗺️</button>
+        <button class="icon-btn" id="btnPause" title="Pause (Esc)">⏸️</button>
+      </div>
+
+      <div id="minimapWrap" title="Minimap — Tab for full map">
+        <canvas id="minimap" width="360" height="360"></canvas>
+        <div id="minimapN">N</div>
+      </div>
+
+      <div id="speedoWrap">
+        <svg id="speedoSvg" viewBox="0 0 200 200">
+          <circle cx="100" cy="100" r="84" class="ring-track"/>
+          <circle cx="100" cy="100" r="84" id="speedArc"/>
+          <g id="speedNeedle"><line x1="100" y1="100" x2="100" y2="34"/></g>
+          <circle cx="100" cy="100" r="7" class="needle-hub"/>
+        </svg>
+        <div id="speedText">
+          <div id="speedVal">0</div>
+          <div id="speedUnit">km/h</div>
+        </div>
+        <div id="gearBox">
+          <div id="gearLabel">GEAR</div>
+          <div id="gearVal">D1</div>
+        </div>
+        <div id="rpmWrap">
+          <div class="rpm-seg"></div><div class="rpm-seg"></div><div class="rpm-seg"></div>
+          <div class="rpm-seg"></div><div class="rpm-seg"></div><div class="rpm-seg"></div>
+          <div class="rpm-seg"></div><div class="rpm-seg"></div><div class="rpm-seg red"></div>
+          <div class="rpm-seg red"></div>
+        </div>
+        <div id="indicatorLights">
+          <span id="indLights" title="Headlights">●</span>
+          <span id="indHandbrake" title="Handbrake">(!)</span>
+        </div>
+      </div>
+
+      <div id="controlHint">
+        <span><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> drive</span>
+        <span><kbd>Space</kbd> handbrake</span>
+        <span><kbd>C</kbd> camera</span>
+        <span><kbd>L</kbd> lights</span>
+        <span><kbd>R</kbd> reset car</span>
+        <span><kbd>Esc</kbd> pause</span>
+      </div>
+    </div>
+
+    <!-- touch controls -->
+    <div id="touchControls" class="hidden">
+      <div class="touch-side left">
+        <button class="touch-btn" data-touch="left">◀</button>
+        <button class="touch-btn" data-touch="right">▶</button>
+      </div>
+      <div class="touch-side right">
+        <button class="touch-btn small" data-touch="handbrake">␣</button>
+        <button class="touch-btn" data-touch="brake">▼</button>
+        <button class="touch-btn gas" data-touch="gas">▲</button>
+      </div>
+    </div>
+
+    <!-- ======================= TITLE MENU ======================= -->
+    <div id="menuScreen">
+      <div class="menu-brand">
+        <div class="brand-eyebrow">OPEN-WORLD DRIVING SIMULATOR</div>
+        <h1>MERIDIAN</h1>
+        <div class="brand-sub">CITY • TRAFFIC • DAY &amp; NIGHT • DELIVERY RUNS</div>
+      </div>
+      <div class="menu-panel" id="mainMenuPanel">
+        <div id="menuCarInfo">
+          <div class="menu-car-label">YOUR RIDE</div>
+          <div id="menuCarName">VHR Swiftline</div>
+          <div id="menuCarMeta">Compact Hatch · Glacier White</div>
+        </div>
+        <button id="btnDrive" class="primary-btn">▶ &nbsp;DRIVE</button>
+        <div class="menu-row">
+          <button id="btnGarageMenu" class="menu-btn">🚗 Garage</button>
+          <button id="btnHelpMenu" class="menu-btn">⌨️ Controls</button>
+          <button id="btnMapMenu" class="menu-btn">🗺️ City</button>
+        </div>
+        <div class="menu-foot">WASD to drive · follow the beacon to earn cash · watch for traffic</div>
+      </div>
+    </div>
+
+    <!-- ======================= GARAGE ======================= -->
+    <div id="garagePanel" class="overlay-panel hidden">
+      <div class="panel-card wide">
+        <div class="panel-head">
+          <h2>🚗 Garage</h2>
+          <button class="close-btn" data-close-garage>✕</button>
+        </div>
+        <div id="carCards"></div>
+        <div class="garage-lower">
+          <div id="garageDetails">
+            <div id="garageCarName">—</div>
+            <div id="garageCarDesc">—</div>
+            <div id="garageStats"></div>
+          </div>
+          <div id="colorPick">
+            <div class="pick-label">PAINT</div>
+            <div id="colorSwatches"></div>
+            <div id="colorName">Glacier White</div>
+          </div>
+        </div>
+        <div class="panel-foot-note">New car &amp; colour apply instantly — in the menu and mid-drive.</div>
+      </div>
+    </div>
+
+    <!-- ======================= HELP ======================= -->
+    <div id="helpPanel" class="overlay-panel hidden">
+      <div class="panel-card">
+        <div class="panel-head"><h2>⌨️ Controls</h2><button class="close-btn" data-close-help>✕</button></div>
+        <div class="controls-grid">
+          <div><kbd>W</kbd> / <kbd>↑</kbd></div><div>Accelerate</div>
+          <div><kbd>S</kbd> / <kbd>↓</kbd></div><div>Brake / reverse</div>
+          <div><kbd>A</kbd><kbd>D</kbd> / <kbd>←</kbd><kbd>→</kbd></div><div>Steer</div>
+          <div><kbd>Space</kbd></div><div>Handbrake (drift!)</div>
+          <div><kbd>C</kbd></div><div>Cycle camera (chase · far · hood)</div>
+          <div><kbd>L</kbd></div><div>Headlights on/off (auto at night)</div>
+          <div><kbd>H</kbd></div><div>Horn</div>
+          <div><kbd>R</kbd></div><div>Reset car to nearest road</div>
+          <div><kbd>M</kbd></div><div>Mute sound</div>
+          <div><kbd>Tab</kbd></div><div>Full city map</div>
+          <div><kbd>Esc</kbd> / <kbd>P</kbd></div><div>Pause / settings</div>
+          <div><kbd>Enter</kbd></div><div>Accept delivery run</div>
+        </div>
+        <h3>How to play</h3>
+        <ul class="howto">
+          <li>🎯 Follow the green beacon to earn cash. Each run has 3 checkpoints against the clock.</li>
+          <li>🔧 Park in a marked <b>AUTO REPAIR</b> forecourt to fix crash damage ($120).</li>
+          <li>🌇 The city runs on a full day/night cycle — streetlights, lit windows and your headlights switch on at dusk.</li>
+          <li>💥 Crashes cost speed and damage. Heavy damage = smoke, then fire. Drive gently, drift responsibly.</li>
+          <li>📱 On touch screens use the on-screen pedals and steering buttons.</li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- ======================= BIG MAP ======================= -->
+    <div id="bigMapPanel" class="overlay-panel hidden">
+      <div class="panel-card wide">
+        <div class="panel-head"><h2>🗺️ Meridian City Map</h2><button class="close-btn" data-close-map>✕</button></div>
+        <canvas id="bigMapCanvas" width="900" height="900"></canvas>
+        <div class="map-legend">
+          <span><i class="dot you"></i> You</span>
+          <span><i class="dot traffic"></i> Traffic</span>
+          <span><i class="dot dest"></i> Destination</span>
+          <span><i class="dot repair"></i> Auto Repair</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- ======================= PAUSE ======================= -->
+    <div id="pausePanel" class="overlay-panel hidden">
+      <div class="panel-card">
+        <div class="panel-head"><h2>⏸️ Paused</h2><button class="close-btn" data-close-pause>✕</button></div>
+        <button id="btnResume" class="primary-btn block">▶ &nbsp;Resume driving</button>
+        <div class="menu-row">
+          <button id="btnGaragePause" class="menu-btn">🚗 Garage</button>
+          <button id="btnResetCar" class="menu-btn">⟲ Reset car</button>
+          <button id="btnQuitMenu" class="menu-btn danger">⌂ Main menu</button>
+        </div>
+
+        <h3 class="section-title">Settings</h3>
+        <div class="setting-row">
+          <label for="setTraffic">Traffic density</label>
+          <input type="range" id="setTraffic" min="0" max="20" step="1" value="12" />
+          <span id="setTrafficVal">12 cars</span>
+        </div>
+        <div class="setting-row">
+          <label for="setQuality">Graphics quality</label>
+          <select id="setQuality">
+            <option value="high" selected>High</option>
+            <option value="medium">Medium</option>
+            <option value="low">Low</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <label for="setTimeSpeed">Day-cycle speed</label>
+          <select id="setTimeSpeed">
+            <option value="0">Paused time</option>
+            <option value="0.25" selected>Normal</option>
+            <option value="1">Fast</option>
+            <option value="4">Very fast</option>
+          </select>
+        </div>
+        <div class="setting-row">
+          <label>Time of day</label>
+          <div class="time-presets">
+            <button data-time="8">🌅 Morning</button>
+            <button data-time="13">☀️ Noon</button>
+            <button data-time="18.6">🌇 Sunset</button>
+            <button data-time="22.2">🌙 Night</button>
+          </div>
+        </div>
+        <div class="setting-row">
+          <label for="setShake">Camera shake</label>
+          <input type="checkbox" id="setShake" checked />
+        </div>
+        <div class="setting-row">
+          <label for="setSound">Sound</label>
+          <input type="checkbox" id="setSound" checked />
+        </div>
+        <div class="setting-row">
+          <label for="setAutoMission">Auto-start delivery runs</label>
+          <input type="checkbox" id="setAutoMission" checked />
+        </div>
+      </div>
+    </div>
+
+    <div id="toasts"></div>
+    <div id="loading">Building Meridian City<span class="dots"></span></div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

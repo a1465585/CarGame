@@ -1,0 +1,18 @@
+{
+  "name": "meridian-city-drive",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "A realistic open-world browser driving game — procedural city, traffic, day/night cycle, missions and multiple drivable cars.",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0 --port 5173",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0 --port 4173"
+  },
+  "dependencies": {
+    "three": "^0.170.0"
+  },
+  "devDependencies": {
+    "vite": "^6.0.0"
+  }
+}
